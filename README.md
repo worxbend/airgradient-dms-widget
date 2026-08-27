@@ -4,7 +4,8 @@ A [DankMaterialShell](https://danklinux.com) (DMS) bar widget that shows live ai
 quality from an [AirGradient](https://www.airgradient.com) monitor (ONE or Open
 Air) on your local network. It is the DMS counterpart of the
 [airgradient-gnome-extension](https://github.com/worxbend/airgradient-gnome-extension)
-and shares the same sensor thresholds and payload parsing.
+and shares the same payload parsing. Sensor thresholds follow the 2024 EPA AQI
+breakpoints and AirGradient's own firmware LED bands.
 
 ## What it looks like
 
@@ -59,10 +60,13 @@ Settings → Bar → Widgets.
 ## How it works
 
 - `airgradient.js` — framework-free port of the GNOME extension's sensor
-  module: payload normalization (many firmware key spellings are accepted),
-  EPA PM2.5 → US AQI conversion, per-metric status thresholds, and the
-  worst-of-all-metrics overall status. It returns status *names*
-  (`green` … `maroon`); QML maps them onto theme colors.
+  module: payload normalization (many firmware key spellings are accepted;
+  the EPA-corrected `pm02Compensated` reading is preferred when present),
+  EPA PM2.5 → US AQI conversion using the May 2024 revised breakpoints,
+  per-metric status thresholds (CO₂ matches the AirGradient firmware's LED
+  bands; PM follows EPA AQI categories), the worst-of-all-metrics overall
+  status. It returns status *names* (`green` … `maroon`); QML maps them onto
+  theme colors.
 - `AirGradientWidget.qml` — the `PluginComponent`: polls the device with
   `curl` through a Quickshell `Process`, keeps a 24-hour AQI history buffer
   (persisted via the plugin state API so a shell reload keeps the chart), and

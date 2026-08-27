@@ -29,7 +29,9 @@ function parseAirMeasurements(raw) {
         unit: "ppb"
     };
 
-    var pm25 = extractMeasurementValue(payload, ["pm02", "pm2_5", "pm25", "pm2.5"]);
+    // Prefer the EPA-corrected reading: current firmware exposes it as
+    // pm02Compensated, and it is what AirGradient's own LED logic uses.
+    var pm25 = extractMeasurementValue(payload, ["pm02Compensated", "pm25Compensated", "pm02", "pm2_5", "pm25", "pm2.5"]);
 
     return {
         temperature: extractMeasurementValue(payload, ["atmpCompensated", "temperatureCompensated", "temperature_compensated", "atmp", "temperature", "temp", "temp_c", "temperature_c", "temperatureC"]),
@@ -46,43 +48,62 @@ function parseAirMeasurements(raw) {
     };
 }
 
+// Bands follow the AirGradient firmware's own LED thresholds
+// (AgStateMachine.cpp): green to 800 ppm, yellow to 1000, orange to 1500,
+// red to 2000, purple to 3000, worst beyond.
 function co2StatusColor(value) {
     var n = asFiniteNumber(value);
     if (n === null)
         return "gray";
     if (n < 800)
         return "green";
-    if (n < 1200)
+    if (n < 1000)
         return "yellow";
-    if (n < 2000)
+    if (n < 1500)
         return "orange";
-    return "red";
+    if (n < 2000)
+        return "red";
+    if (n < 3000)
+        return "purple";
+    return "maroon";
 }
 
+// 2024 EPA PM2.5 AQI category edges (µg/m³): Good to 9.0, Moderate to 35.4,
+// Sensitive Groups to 55.4, Unhealthy to 125.4, Very Unhealthy to 225.4.
 function pm25StatusColor(value) {
     var n = asFiniteNumber(value);
     if (n === null)
         return "gray";
-    if (n < 12)
+    if (n <= 9.0)
         return "green";
-    if (n < 35)
+    if (n <= 35.4)
         return "yellow";
-    if (n < 55)
+    if (n <= 55.4)
         return "orange";
-    return "red";
+    if (n <= 125.4)
+        return "red";
+    if (n <= 225.4)
+        return "purple";
+    return "maroon";
 }
 
+// EPA PM10 AQI category edges (24h µg/m³): Good to 54, Moderate to 154,
+// Sensitive Groups to 254, Unhealthy to 354, Very Unhealthy to 424.
 function pm10StatusColor(value) {
     var n = asFiniteNumber(value);
     if (n === null)
         return "gray";
-    if (n < 54)
+    if (n <= 54)
         return "green";
-    if (n < 154)
+    if (n <= 154)
         return "yellow";
-    if (n < 254)
+    if (n <= 254)
         return "orange";
-    return "red";
+    if (n <= 354)
+        return "red";
+    if (n <= 424)
+        return "purple";
+    return "maroon";
 }
 
 // Sensirion VOC/NOx sensors report either a raw ppb concentration or a
@@ -93,12 +114,15 @@ function tvocStatusColor(value, unit) {
     if (n === null)
         return "gray";
 
+    // The Sensirion VOC index is relative to a learned 24h baseline (100 =
+    // typical air for this room), so these are conventional dashboard bands,
+    // not health thresholds — AirGradient publishes none for the index.
     if (unit === "index") {
-        if (n < 200)
+        if (n < 150)
             return "green";
         if (n < 250)
             return "yellow";
-        if (n < 350)
+        if (n < 400)
             return "orange";
         return "red";
     }
@@ -322,13 +346,15 @@ function asFiniteNumber(value) {
     return isFinite(n) ? n : null;
 }
 
-// EPA PM2.5-to-AQI breakpoints. Ranges are contiguous so every non-negative
-// value matches exactly one band.
+// EPA PM2.5-to-AQI breakpoints, as revised May 2024 (89 FR 16202): the "Good"
+// ceiling dropped from 12.0 to 9.0 µg/m³ and the upper bands were retightened.
+// Ranges are kept contiguous (EPA's tables leave 0.1 µg/m³ gaps that only
+// matter after truncation) so every non-negative value matches exactly one band.
 function pm25ToUsAqi(pm25) {
     if (pm25 < 0)
         return 0;
 
-    var breakpoints = [[0, 12.0, 0, 50], [12.0, 35.4, 51, 100], [35.4, 55.4, 101, 150], [55.4, 150.4, 151, 200], [150.4, 250.4, 201, 300], [250.4, 350.4, 301, 400], [350.4, 500.4, 401, 500]];
+    var breakpoints = [[0, 9.0, 0, 50], [9.0, 35.4, 51, 100], [35.4, 55.4, 101, 150], [55.4, 125.4, 151, 200], [125.4, 225.4, 201, 300], [225.4, 325.4, 301, 500]];
 
     for (var i = 0; i < breakpoints.length; i++) {
         var cLow = breakpoints[i][0], cHigh = breakpoints[i][1], iLow = breakpoints[i][2], iHigh = breakpoints[i][3];
