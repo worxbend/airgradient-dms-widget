@@ -72,4 +72,5 @@ Settings → Bar → Widgets.
 
 ## License
 
-MIT
+GPL-2.0-or-later, same as the GNOME extension this project ports its sensor
+logic from.
