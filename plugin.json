@@ -1,0 +1,23 @@
+{
+  "id": "airGradientMonitor",
+  "name": "AirGradient Monitor",
+  "description": "Air quality from a local AirGradient monitor: AQI, CO2, PM2.5, PM10, TVOC, NOx, temperature and humidity with a history chart",
+  "version": "1.0.0",
+  "author": "worxbend",
+  "icon": "air",
+  "type": "widget",
+  "capabilities": [
+    "dankbar-widget"
+  ],
+  "component": "./AirGradientWidget.qml",
+  "settings": "./AirGradientSettings.qml",
+  "requires": [
+    "curl"
+  ],
+  "permissions": [
+    "settings_read",
+    "settings_write",
+    "process",
+    "network"
+  ]
+}
