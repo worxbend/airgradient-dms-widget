@@ -21,10 +21,13 @@ PluginComponent {
     property bool hasFetched: false
     property real lastUpdated: 0
 
-    // AQI history for the trend chart: array of { t: epochMs, aqi: number }.
+    // AQI history for the trend chart: array of { t: epochMs, aqi: number },
+    // covering the last hour only (see airgradient.js HISTORY_WINDOW_MS).
     // Persisted through plugin state so a shell reload keeps the chart.
     property var history: []
-    readonly property int historyWindowMs: 24 * 3600 * 1000
+    // Right edge of the chart's time window; bumped whenever history changes
+    // so the chart and its axis labels track "now" even between samples.
+    property real historyNow: Date.now()
 
     readonly property string overall: Air.overallStatus(snapshot)
     readonly property var aqiValue: snapshot ? Air.asFiniteNumber(snapshot.aqi) : null
@@ -75,24 +78,28 @@ PluginComponent {
         if (aqi === null)
             return;
         var now = Date.now();
-        var pruned = history.filter(t => now - t.t <= historyWindowMs);
-        // Collapse bursts (manual refreshes) so the buffer stays bounded.
-        if (pruned.length === 0 || now - pruned[pruned.length - 1].t >= 30000)
-            pruned.push({
-                t: now,
-                aqi: aqi
-            });
-        history = pruned;
+        history = Air.appendHistorySample(history, aqi, now);
+        historyNow = now;
         if (pluginService)
             pluginService.savePluginState(pluginId, "history", history);
     }
 
-    Component.onCompleted: {
-        if (pluginService) {
-            var saved = pluginService.loadPluginState(pluginId, "history", []);
-            if (Array.isArray(saved))
-                history = saved.filter(t => t && Air.asFiniteNumber(t.aqi) !== null);
+    // Drops expired samples even when no new ones arrive (device offline,
+    // fetch errors), so the chart never shows data older than the window.
+    function pruneHistory() {
+        var now = Date.now();
+        var pruned = Air.pruneHistory(history, now);
+        if (pruned !== history) {
+            history = pruned;
+            if (pluginService)
+                pluginService.savePluginState(pluginId, "history", history);
         }
+        historyNow = now;
+    }
+
+    Component.onCompleted: {
+        if (pluginService)
+            history = Air.sanitizeHistory(pluginService.loadPluginState(pluginId, "history", []), Date.now());
     }
 
     onServerUrlChanged: fetchNow()
@@ -127,7 +134,10 @@ PluginComponent {
         running: true
         repeat: true
         triggeredOnStart: true
-        onTriggered: root.fetchNow()
+        onTriggered: {
+            root.pruneHistory();
+            root.fetchNow();
+        }
     }
 
     // --- Bar pills ---
@@ -432,7 +442,9 @@ PluginComponent {
                         renderStrategy: Canvas.Cooperative
 
                         property var samples: root.history
+                        property real windowEnd: root.historyNow
                         onSamplesChanged: requestPaint()
+                        onWindowEndChanged: requestPaint()
                         onWidthChanged: requestPaint()
 
                         onPaint: {
@@ -442,8 +454,11 @@ PluginComponent {
                             if (!pts || pts.length < 2)
                                 return;
 
-                            var t0 = pts[0].t, t1 = pts[pts.length - 1].t;
-                            var span = Math.max(t1 - t0, 1);
+                            // Fixed viewport: the last hour ending at "now",
+                            // regardless of how much of it has samples.
+                            var t1 = windowEnd;
+                            var t0 = t1 - Air.HISTORY_WINDOW_MS;
+                            var span = t1 - t0;
                             var maxAqi = 50;
                             for (var i = 0; i < pts.length; i++)
                                 maxAqi = Math.max(maxAqi, pts[i].aqi);
@@ -469,7 +484,7 @@ PluginComponent {
                             }
 
                             // Marker on the latest sample.
-                            var lx = px(t1), ly = py(pts[pts.length - 1].aqi);
+                            var lx = px(pts[pts.length - 1].t), ly = py(pts[pts.length - 1].aqi);
                             ctx.beginPath();
                             ctx.arc(lx, ly, 3.5, 0, 2 * Math.PI);
                             ctx.fillStyle = Theme.surfaceText;
@@ -483,14 +498,14 @@ PluginComponent {
 
                         StyledText {
                             id: axisStart
-                            text: root.history.length > 0 ? new Date(root.history[0].t).toLocaleTimeString(Qt.locale(), "HH:mm") : ""
+                            text: new Date(root.historyNow - Air.HISTORY_WINDOW_MS).toLocaleTimeString(Qt.locale(), "HH:mm")
                             font.pixelSize: Theme.fontSizeSmall - 1
                             color: Theme.surfaceVariantText
                         }
 
                         StyledText {
                             anchors.right: parent.right
-                            text: root.history.length > 0 ? new Date(root.history[root.history.length - 1].t).toLocaleTimeString(Qt.locale(), "HH:mm") : ""
+                            text: new Date(root.historyNow).toLocaleTimeString(Qt.locale(), "HH:mm")
                             font.pixelSize: Theme.fontSizeSmall - 1
                             color: Theme.surfaceVariantText
                         }

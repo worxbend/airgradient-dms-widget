@@ -6,6 +6,53 @@
 
 .pragma library
 
+// --- AQI history buffer ---
+// The chart shows a rolling "last hour" window. Samples older than the window
+// are dropped on every append and on every prune tick, so the buffer stays
+// bounded (at most HISTORY_WINDOW_MS / HISTORY_MIN_SPACING_MS = 120 entries)
+// even if the widget runs for days.
+var HISTORY_WINDOW_MS = 60 * 60 * 1000;
+// Collapse bursts (manual refreshes) so back-to-back samples don't pile up.
+var HISTORY_MIN_SPACING_MS = 30 * 1000;
+
+// Returns `history` with expired samples removed, or `history` itself when
+// nothing expired (callers can use identity to skip redundant UI updates).
+function pruneHistory(history, now) {
+    if (!Array.isArray(history))
+        return [];
+    var cutoff = now - HISTORY_WINDOW_MS;
+    if (history.length === 0 || history[0].t >= cutoff)
+        return history;
+    return history.filter(function (sample) {
+        return sample.t >= cutoff;
+    });
+}
+
+// Returns a new history array with `aqi` recorded at `now`, keeping only the
+// rolling window and the minimum spacing between samples.
+function appendHistorySample(history, aqi, now) {
+    var pruned = pruneHistory(history, now);
+    if (pruned === history)
+        pruned = history.slice();
+    var last = pruned[pruned.length - 1];
+    if (!last || now - last.t >= HISTORY_MIN_SPACING_MS)
+        pruned.push({
+            t: now,
+            aqi: aqi
+        });
+    return pruned;
+}
+
+// Keeps only well-formed samples from persisted state (which may come from an
+// older version or be corrupted) and drops anything outside the window.
+function sanitizeHistory(saved, now) {
+    if (!Array.isArray(saved))
+        return [];
+    return pruneHistory(saved.filter(function (sample) {
+        return isPlainObject(sample) && asFiniteNumber(sample.t) !== null && asFiniteNumber(sample.aqi) !== null;
+    }), now);
+}
+
 var STATUS_ORDER = {
     green: 0,
     yellow: 1,

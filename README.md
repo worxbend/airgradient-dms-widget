@@ -65,12 +65,12 @@ Settings → Bar → Widgets.
   EPA PM2.5 → US AQI conversion using the May 2024 revised breakpoints,
   per-metric status thresholds (CO₂ matches the AirGradient firmware's LED
   bands; PM follows EPA AQI categories), the worst-of-all-metrics overall
-  status. It returns status *names* (`green` … `maroon`); QML maps them onto
-  theme colors.
+  status, and the rolling last-hour AQI history buffer. It returns status
+  *names* (`green` … `maroon`); QML maps them onto theme colors.
 - `AirGradientWidget.qml` — the `PluginComponent`: polls the device with
-  `curl` through a Quickshell `Process`, keeps a 24-hour AQI history buffer
-  (persisted via the plugin state API so a shell reload keeps the chart), and
-  renders the bar pills and popout.
+  `curl` through a Quickshell `Process`, keeps a rolling last-hour AQI history
+  buffer (auto-pruned every refresh tick and persisted via the plugin state API
+  so a shell reload keeps the chart), and renders the bar pills and popout.
 - `AirGradientSettings.qml` — the settings pane built from DMS's
   `PluginSettings` primitives.
 
