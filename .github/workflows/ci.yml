@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Manifest schema from the dux-shell release the plugin is built against.
+  DMS_SCHEMA_URL: https://github.com/duxlabs-dev/dux-shell/raw/v2.1.2/quickshell/PLUGINS/plugin-schema.json
+
+jobs:
+  manifest:
+    name: Manifest and JS
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Validate plugin.json against the dux-shell schema
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/plugin-schema.json" "$DMS_SCHEMA_URL"
+          pipx run check-jsonschema --schemafile "$RUNNER_TEMP/plugin-schema.json" plugin.json
+
+      - name: Check files referenced by plugin.json exist
+        run: |
+          for key in component settings; do
+            path=$(jq -r --arg k "$key" '.[$k] // empty' plugin.json)
+            [ -z "$path" ] && continue
+            [ -f "$path" ] || { echo "::error file=plugin.json::$key points to missing file $path"; exit 1; }
+          done
+
+      - name: Check airgradient.js syntax
+        # .pragma is QML-only syntax; drop it so node can parse the rest.
+        run: |
+          sed '/^\.pragma /d' airgradient.js > "$RUNNER_TEMP/airgradient.mjs"
+          node --check "$RUNNER_TEMP/airgradient.mjs"
+
+  qml:
+    name: QML lint
+    runs-on: ubuntu-latest
+    container: archlinux:base
+    timeout-minutes: 10
+    steps:
+      - name: Install Qt tooling
+        run: |
+          pacman-key --init
+          pacman -Syu --noconfirm --needed qt6-declarative
+
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: qmllint
+        # Shell modules (qs.*, Quickshell) are not available in CI, so the
+        # warning categories they trigger are off. Syntax errors still fail.
+        run: |
+          /usr/lib/qt6/bin/qmllint \
+            --import disable --unqualified disable \
+            --unresolved-type disable --missing-property disable \
+            ./*.qml
