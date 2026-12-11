@@ -1,0 +1,45 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Check tag matches plugin.json version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(jq -r .version plugin.json)
+          [ "v$version" = "$TAG" ] || { echo "::error file=plugin.json::tag $TAG does not match version $version"; exit 1; }
+
+      - name: Build plugin archive
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          id=$(jq -r .id plugin.json)
+          git archive --format=zip --prefix="$id/" -o "$id-$TAG.zip" HEAD \
+            plugin.json ./*.qml airgradient.js LICENSE README.md
+          echo "ASSET=$id-$TAG.zip" >> "$GITHUB_ENV"
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" "$ASSET" --verify-tag --generate-notes --title "$TAG"
