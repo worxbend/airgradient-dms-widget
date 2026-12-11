@@ -6,14 +6,14 @@
 
 **Your air has opinions. Now your bar does too.** 🌬️
 
-A [DankMaterialShell](https://danklinux.com) widget that streams live air quality
+A [dux-shell](https://github.com/duxlabs-dev/dux-shell) widget that streams live air quality
 from your [AirGradient](https://www.airgradient.com) monitor (ONE or Open Air)
 straight into your bar — AQI, CO₂, PM2.5, PM10, TVOC, NOx, temperature and
 humidity, with a last-hour trend chart.
 
 [![Release](https://img.shields.io/github/v/release/worxbend/airgradient-dms-widget?style=flat-square&color=8be9a2)](https://github.com/worxbend/airgradient-dms-widget/releases)
 [![License](https://img.shields.io/badge/license-GPL--2.0--or--later-blue?style=flat-square)](LICENSE)
-[![Made for DMS](https://img.shields.io/badge/made%20for-DankMaterialShell-b48cf2?style=flat-square)](https://danklinux.com)
+[![Made for dux-shell](https://img.shields.io/badge/made%20for-dux--shell-b48cf2?style=flat-square)](https://github.com/duxlabs-dev/dux-shell)
 [![QML](https://img.shields.io/badge/QML%20%2B%20JS-zero%20build%20steps-f7a41d?style=flat-square)](#-under-the-hood)
 
 <img src="assets/bar-pill.png" alt="The bar pill: wind icon tinted by air quality status, next to the live AQI"/>
@@ -40,14 +40,14 @@ humidity, with a last-hour trend chart.
 - 🧠 **Lean by design** — the chart keeps a rolling one-hour window that
   auto-prunes every refresh tick (hard-bounded at ~120 samples), and survives
   shell reloads via the DMS plugin state API.
-- 🎨 **Theme-native** — everything uses the DMS `Theme` singleton, so the
-  widget follows your Dank theme in light and dark modes like it was born there.
+- 🎨 **Theme-native** — everything uses the dux-shell `Theme` singleton, so the
+  widget follows your shell theme in light and dark modes like it was born there.
 
 ## 📋 Before you start
 
 You need:
 
-- DankMaterialShell with plugin support
+- dux-shell (DMS) 2.0.0 or newer (built against v2.1.2)
 - `curl` (you almost certainly have it)
 - An AirGradient monitor with its **local server** enabled, reachable from
   your machine
@@ -66,7 +66,7 @@ first — the widget can't invent air data.
 
 ```sh
 git clone https://github.com/worxbend/airgradient-dms-widget \
-    ~/.config/DankMaterialShell/plugins/airGradientMonitor
+    ~/.config/dms/plugins/airGradientMonitor
 dms ipc call plugins enable airGradientMonitor
 ```
 
@@ -90,7 +90,7 @@ DMS keeps all plugin settings in one JSON file; this plugin lives under the
 `airGradientMonitor` key:
 
 ```
-~/.config/DankMaterialShell/plugin_settings.json
+~/.config/dms/plugin_settings.json
 ```
 
 ```json
@@ -115,7 +115,7 @@ dms ipc call plugins enable airGradientMonitor
 The chart's sample history is *state*, not configuration — it lives in
 
 ```
-~/.local/state/DankMaterialShell/plugins/airGradientMonitor_state.json
+~/.local/state/dms/plugins/airGradientMonitor_state.json
 ```
 
 and is safe to delete whenever (you only lose the current chart trace).
