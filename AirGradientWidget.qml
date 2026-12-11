@@ -4,6 +4,7 @@ import Quickshell.Io
 import qs.Common
 import qs.Services
 import qs.Widgets
+import qs.DCommon.Widgets
 import qs.Modules.Plugins
 import "airgradient.js" as Air
 
@@ -35,7 +36,7 @@ PluginComponent {
     popoutWidth: 420
     popoutHeight: 660
 
-    // Maps a status name from airgradient.js onto the Dank theme palette.
+    // Maps a status name from airgradient.js onto the shell theme palette.
     // Green/orange/red reuse theme semantic colors so custom themes carry
     // through; the AQI-only purple/maroon bands have no theme equivalent.
     function statusColor(status) {
@@ -147,7 +148,7 @@ PluginComponent {
         Row {
             spacing: Theme.spacingXS
 
-            DankIcon {
+            DIcon {
                 name: "air"
                 size: root.iconSize
                 color: root.statusColor(root.overall)
@@ -165,8 +166,8 @@ PluginComponent {
                         return root.metricValue("pm25");
                     return root.aqiValue === null ? "--" : Math.round(root.aqiValue).toString();
                 }
-                font.pixelSize: Theme.barTextSize(root.barThickness, root.barConfig?.fontScale, root.barConfig?.maximizeWidgetText)
-                color: Theme.surfaceText
+                font.pixelSize: root.textSize
+                color: Theme.widgetTextColor
                 anchors.verticalCenter: parent.verticalCenter
             }
         }
@@ -178,7 +179,7 @@ PluginComponent {
         Column {
             spacing: 2
 
-            DankIcon {
+            DIcon {
                 name: "air"
                 size: root.iconSize
                 color: root.statusColor(root.overall)
@@ -188,8 +189,8 @@ PluginComponent {
             StyledText {
                 visible: root.barDisplay !== "icon"
                 text: root.aqiValue === null ? "--" : Math.round(root.aqiValue).toString()
-                font.pixelSize: Theme.barTextSize(root.barThickness, root.barConfig?.fontScale, root.barConfig?.maximizeWidgetText)
-                color: Theme.surfaceText
+                font.pixelSize: root.textSize
+                color: Theme.widgetTextColor
                 anchors.horizontalCenter: parent.horizontalCenter
             }
         }
@@ -359,10 +360,9 @@ PluginComponent {
                     parts.push("updated " + new Date(root.lastUpdated).toLocaleTimeString(Qt.locale(), "HH:mm"));
                 return parts.join("  ·  ");
             }
-            showCloseButton: true
 
             headerActions: Component {
-                DankActionButton {
+                DActionButton {
                     iconName: "refresh"
                     onClicked: root.fetchNow()
                 }
