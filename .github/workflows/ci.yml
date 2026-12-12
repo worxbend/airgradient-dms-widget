@@ -48,6 +48,9 @@ jobs:
           sed '/^\.pragma /d' airgradient.js > "$RUNNER_TEMP/airgradient.mjs"
           node --check "$RUNNER_TEMP/airgradient.mjs"
 
+      - name: Run airgradient.js unit tests
+        run: node --test tests/airgradient.test.mjs
+
   qml:
     name: QML lint
     runs-on: ubuntu-latest
