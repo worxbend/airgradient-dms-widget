@@ -21,6 +21,12 @@ PluginComponent {
     property string fetchError: ""
     property bool hasFetched: false
     property real lastUpdated: 0
+    property bool initialized: false
+    property int requestCounter: 0
+    property int activeRequestId: 0
+    property int inFlightRequestId: 0
+    property bool refetchQueued: false
+    property string lastConfiguredEndpoint: ""
 
     // AQI history for the trend chart: array of { t: epochMs, aqi: number },
     // covering the last hour only (see airgradient.js HISTORY_WINDOW_MS).
@@ -31,7 +37,16 @@ PluginComponent {
     property real historyNow: Date.now()
 
     readonly property string overall: Air.overallStatus(snapshot)
-    readonly property var aqiValue: snapshot ? Air.asFiniteNumber(snapshot.aqi) : null
+    readonly property var aqiValue: snapshot ? Air.asNonNegativeFiniteNumber(snapshot.aqi) : null
+    readonly property string pillValueText: {
+        if (!snapshot)
+            return "--";
+        if (barDisplay === "co2")
+            return metricValue("co2");
+        if (barDisplay === "pm25")
+            return metricValue("pm25");
+        return aqiValue === null ? "--" : Math.round(aqiValue).toString();
+    }
 
     popoutWidth: 420
     popoutHeight: 660
@@ -62,16 +77,29 @@ PluginComponent {
         return snapshot ? Air.formatMetricValue(snapshot[key]) : "--";
     }
 
+    function saveHistoryState(endpoint) {
+        if (!pluginService)
+            return;
+        pluginService.savePluginState(pluginId, "history", history);
+        pluginService.savePluginState(pluginId, "historyEndpoint", endpoint);
+    }
+
+    function emptyEndpointError() {
+        return serverUrl.trim() === "" ? "" : "Invalid device address";
+    }
+
     function fetchNow() {
         var endpoint = Air.endpointForServerUrl(serverUrl);
         if (endpoint === "") {
-            fetchError = "";
+            fetchError = emptyEndpointError();
             snapshot = null;
             return;
         }
         if (fetchProcess.running)
             return;
-        fetchProcess.command = ["curl", "-sf", "--max-time", "8", endpoint];
+        activeRequestId = ++requestCounter;
+        inFlightRequestId = activeRequestId;
+        fetchProcess.command = ["curl", "-sf", "--max-time", "8", "--", endpoint];
         fetchProcess.running = true;
     }
 
@@ -81,8 +109,7 @@ PluginComponent {
         var now = Date.now();
         history = Air.appendHistorySample(history, aqi, now);
         historyNow = now;
-        if (pluginService)
-            pluginService.savePluginState(pluginId, "history", history);
+        saveHistoryState(lastConfiguredEndpoint);
     }
 
     // Drops expired samples even when no new ones arrive (device offline,
@@ -92,18 +119,78 @@ PluginComponent {
         var pruned = Air.pruneHistory(history, now);
         if (pruned !== history) {
             history = pruned;
-            if (pluginService)
-                pluginService.savePluginState(pluginId, "history", history);
+            saveHistoryState(lastConfiguredEndpoint);
         }
         historyNow = now;
     }
 
-    Component.onCompleted: {
-        if (pluginService)
-            history = Air.sanitizeHistory(pluginService.loadPluginState(pluginId, "history", []), Date.now());
+    function loadHistoryForEndpoint(endpoint) {
+        if (!pluginService || endpoint === "")
+            return;
+        var savedEndpoint = pluginService.loadPluginState(pluginId, "historyEndpoint", "");
+        if (savedEndpoint !== "" && savedEndpoint !== endpoint)
+            return;
+        var now = Date.now();
+        history = Air.sanitizeHistory(pluginService.loadPluginState(pluginId, "history", []), now);
+        historyNow = now;
     }
 
-    onServerUrlChanged: fetchNow()
+    function resetForEndpointChange(endpoint) {
+        lastConfiguredEndpoint = endpoint;
+        snapshot = null;
+        fetchError = "";
+        lastUpdated = 0;
+        hasFetched = false;
+        history = [];
+        historyNow = Date.now();
+        saveHistoryState(endpoint);
+        activeRequestId = ++requestCounter;
+    }
+
+    Component.onCompleted: {
+        var endpoint = Air.endpointForServerUrl(serverUrl);
+        lastConfiguredEndpoint = endpoint;
+        loadHistoryForEndpoint(endpoint);
+        initialized = true;
+        fetchNow();
+    }
+
+    Component.onDestruction: {
+        refetchQueued = false;
+        fetchProcess.running = false;
+    }
+
+    onServerUrlChanged: {
+        if (!initialized)
+            return;
+        var endpoint = Air.endpointForServerUrl(serverUrl);
+        if (endpoint === lastConfiguredEndpoint) {
+            if (endpoint === "")
+                fetchError = emptyEndpointError();
+            return;
+        }
+        var hadEndpoint = lastConfiguredEndpoint !== "";
+        if (hadEndpoint) {
+            resetForEndpointChange(endpoint);
+        } else {
+            lastConfiguredEndpoint = endpoint;
+            fetchError = "";
+            loadHistoryForEndpoint(endpoint);
+            activeRequestId = ++requestCounter;
+        }
+        if (endpoint === "") {
+            refetchQueued = false;
+            fetchProcess.running = false;
+            fetchError = emptyEndpointError();
+            return;
+        }
+        if (fetchProcess.running) {
+            refetchQueued = true;
+            fetchProcess.running = false;
+            return;
+        }
+        fetchNow();
+    }
 
     Process {
         id: fetchProcess
@@ -114,6 +201,16 @@ PluginComponent {
         }
 
         onExited: exitCode => {
+            var isCurrent = root.inFlightRequestId === root.activeRequestId;
+            var shouldRefetch = root.refetchQueued;
+            root.refetchQueued = false;
+
+            if (!isCurrent) {
+                if (shouldRefetch)
+                    root.fetchNow();
+                return;
+            }
+
             root.hasFetched = true;
             if (exitCode !== 0) {
                 root.fetchError = exitCode === 28 ? "Request timed out" : "Device not reachable (curl exit " + exitCode + ")";
@@ -123,7 +220,7 @@ PluginComponent {
                 root.snapshot = Air.parseAirMeasurements(fetchStdout.text);
                 root.fetchError = "";
                 root.lastUpdated = Date.now();
-                root.recordSample(Air.asFiniteNumber(root.snapshot.aqi));
+                root.recordSample(Air.asNonNegativeFiniteNumber(root.snapshot.aqi));
             } catch (e) {
                 root.fetchError = "Invalid response from device";
             }
@@ -134,7 +231,7 @@ PluginComponent {
         interval: Math.max(10, root.refreshSeconds) * 1000
         running: true
         repeat: true
-        triggeredOnStart: true
+        triggeredOnStart: false
         onTriggered: {
             root.pruneHistory();
             root.fetchNow();
@@ -157,15 +254,7 @@ PluginComponent {
 
             StyledText {
                 visible: root.barDisplay !== "icon"
-                text: {
-                    if (!root.snapshot)
-                        return "--";
-                    if (root.barDisplay === "co2")
-                        return root.metricValue("co2");
-                    if (root.barDisplay === "pm25")
-                        return root.metricValue("pm25");
-                    return root.aqiValue === null ? "--" : Math.round(root.aqiValue).toString();
-                }
+                text: root.pillValueText
                 font.pixelSize: root.textSize
                 color: Theme.widgetTextColor
                 anchors.verticalCenter: parent.verticalCenter
@@ -188,7 +277,7 @@ PluginComponent {
 
             StyledText {
                 visible: root.barDisplay !== "icon"
-                text: root.aqiValue === null ? "--" : Math.round(root.aqiValue).toString()
+                text: root.pillValueText
                 font.pixelSize: root.textSize
                 color: Theme.widgetTextColor
                 anchors.horizontalCenter: parent.horizontalCenter
@@ -208,24 +297,30 @@ PluginComponent {
         property real thickness: width * 0.09
 
         onValueChanged: ringCanvas.requestPaint()
+        onMaxValueChanged: ringCanvas.requestPaint()
         onStatusChanged: ringCanvas.requestPaint()
+        onThicknessChanged: ringCanvas.requestPaint()
 
         Canvas {
             id: ringCanvas
             anchors.fill: parent
             renderStrategy: Canvas.Cooperative
 
-            // Repaint when the theme changes under us.
+            // Repaint when the theme or geometry changes under us.
             property color trackColor: Theme.surfaceVariant
             property color fillColor: root.statusColor(gauge.status)
             onTrackColorChanged: requestPaint()
             onFillColorChanged: requestPaint()
+            onWidthChanged: requestPaint()
+            onHeightChanged: requestPaint()
 
             onPaint: {
                 var ctx = getContext("2d");
                 ctx.reset();
                 var lw = gauge.thickness;
-                var cx = width / 2, cy = height / 2, r = width / 2 - lw / 2 - 1;
+                var cx = width / 2, cy = height / 2, r = Math.min(width, height) / 2 - lw / 2 - 1;
+                if (r <= 0)
+                    return;
 
                 ctx.beginPath();
                 ctx.arc(cx, cy, r, 0, 2 * Math.PI);
@@ -352,8 +447,9 @@ PluginComponent {
             headerText: "Today's air quality"
             detailsText: {
                 var parts = [];
-                if (root.serverUrl)
-                    parts.push(root.serverUrl.replace(/^https?:\/\//, ""));
+                var host = Air.displayHostForServerUrl(root.serverUrl);
+                if (host !== "")
+                    parts.push(host);
                 if (root.snapshot && Air.asFiniteNumber(root.snapshot.temperature) !== null)
                     parts.push(Air.formatMetricValue(root.snapshot.temperature) + "°C");
                 if (root.lastUpdated > 0)
@@ -379,15 +475,15 @@ PluginComponent {
                     height: bannerText.implicitHeight + Theme.spacingM * 2
                     radius: Theme.cornerRadius
                     color: Theme.surfaceContainerHigh
-                    visible: root.serverUrl === "" || root.fetchError !== ""
+                    visible: root.serverUrl.trim() === "" || root.fetchError !== ""
 
                     StyledText {
                         id: bannerText
                         anchors.fill: parent
                         anchors.margins: Theme.spacingM
-                        text: root.serverUrl === "" ? "Set the AirGradient device address in the plugin settings, e.g. 192.168.1.201." : root.fetchError
+                        text: root.serverUrl.trim() === "" ? "Set the AirGradient device address in the plugin settings, e.g. 192.168.1.201." : root.fetchError
                         font.pixelSize: Theme.fontSizeSmall
-                        color: root.serverUrl === "" ? Theme.surfaceVariantText : Theme.error
+                        color: root.serverUrl.trim() === "" ? Theme.surfaceVariantText : Theme.error
                         wrapMode: Text.WordWrap
                     }
                 }
@@ -443,9 +539,20 @@ PluginComponent {
 
                         property var samples: root.history
                         property real windowEnd: root.historyNow
+                        property real gapThresholdMs: Math.max(Math.max(10, root.refreshSeconds) * 3, 180) * 1000
+                        property color themeSuccess: Theme.success
+                        property color themeWarning: Theme.warning
+                        property color themeError: Theme.error
+                        property color themeSurfaceText: Theme.surfaceText
                         onSamplesChanged: requestPaint()
                         onWindowEndChanged: requestPaint()
+                        onGapThresholdMsChanged: requestPaint()
+                        onThemeSuccessChanged: requestPaint()
+                        onThemeWarningChanged: requestPaint()
+                        onThemeErrorChanged: requestPaint()
+                        onThemeSurfaceTextChanged: requestPaint()
                         onWidthChanged: requestPaint()
+                        onHeightChanged: requestPaint()
 
                         onPaint: {
                             var ctx = getContext("2d");
@@ -460,7 +567,7 @@ PluginComponent {
                             var t0 = t1 - Air.HISTORY_WINDOW_MS;
                             var span = t1 - t0;
                             var maxAqi = 50;
-                            for (var i = 0; i < pts.length; i++)
+                            for (let i = 0; i < pts.length; i++)
                                 maxAqi = Math.max(maxAqi, pts[i].aqi);
                             maxAqi *= 1.15;
 
@@ -472,10 +579,15 @@ PluginComponent {
                             }
 
                             // Per-segment stroke so line color follows the AQI band,
-                            // as in the reference design's green/yellow trace.
+                            // breaking the line across extended offline gaps.
                             ctx.lineWidth = 2;
                             ctx.lineCap = "round";
-                            for (var s = 1; s < pts.length; s++) {
+                            var connected = [];
+                            for (let s = 1; s < pts.length; s++) {
+                                if (pts[s].t - pts[s - 1].t > gapThresholdMs)
+                                    continue;
+                                connected[s - 1] = true;
+                                connected[s] = true;
                                 ctx.beginPath();
                                 ctx.moveTo(px(pts[s - 1].t), py(pts[s - 1].aqi));
                                 ctx.lineTo(px(pts[s].t), py(pts[s].aqi));
@@ -483,11 +595,21 @@ PluginComponent {
                                 ctx.stroke();
                             }
 
+                            // Isolated readings (surrounded by gaps) stay visible as dots.
+                            for (let k = 0; k < pts.length - 1; k++) {
+                                if (connected[k])
+                                    continue;
+                                ctx.beginPath();
+                                ctx.arc(px(pts[k].t), py(pts[k].aqi), 2, 0, 2 * Math.PI);
+                                ctx.fillStyle = root.statusColor(Air.aqiStatusColor(pts[k].aqi));
+                                ctx.fill();
+                            }
+
                             // Marker on the latest sample.
                             var lx = px(pts[pts.length - 1].t), ly = py(pts[pts.length - 1].aqi);
                             ctx.beginPath();
                             ctx.arc(lx, ly, 3.5, 0, 2 * Math.PI);
-                            ctx.fillStyle = Theme.surfaceText;
+                            ctx.fillStyle = themeSurfaceText;
                             ctx.fill();
                         }
                     }
@@ -528,7 +650,7 @@ PluginComponent {
                         status: root.snapshot ? Air.pm25StatusColor(root.snapshot.pm25) : "gray"
                         valueText: root.metricValue("pm25")
                         unit: "µg/m³"
-                        ringValue: root.snapshot ? (Air.asFiniteNumber(root.snapshot.pm25) || 0) : 0
+                        ringValue: root.snapshot ? (Air.asNonNegativeFiniteNumber(root.snapshot.pm25) || 0) : 0
                         ringMax: 55
                         ringLabel: root.metricValue("pm25")
                     }
@@ -540,7 +662,7 @@ PluginComponent {
                         status: root.snapshot ? Air.co2StatusColor(root.snapshot.co2) : "gray"
                         valueText: root.metricValue("co2")
                         unit: "ppm"
-                        ringValue: root.snapshot ? (Air.asFiniteNumber(root.snapshot.co2) || 0) : 0
+                        ringValue: root.snapshot ? (Air.asNonNegativeFiniteNumber(root.snapshot.co2) || 0) : 0
                         ringMax: 2000
                         ringLabel: root.metricValue("co2")
                     }
@@ -552,7 +674,7 @@ PluginComponent {
                         status: root.snapshot ? Air.pm10StatusColor(root.snapshot.pm10) : "gray"
                         valueText: root.metricValue("pm10")
                         unit: "µg/m³"
-                        ringValue: root.snapshot ? (Air.asFiniteNumber(root.snapshot.pm10) || 0) : 0
+                        ringValue: root.snapshot ? (Air.asNonNegativeFiniteNumber(root.snapshot.pm10) || 0) : 0
                         ringMax: 154
                         ringLabel: root.metricValue("pm10")
                     }
@@ -564,7 +686,7 @@ PluginComponent {
                         status: root.snapshot ? Air.tvocStatusColor(root.snapshot.tvoc, root.snapshot.tvocUnit) : "gray"
                         valueText: root.metricValue("tvoc")
                         unit: root.snapshot && root.snapshot.tvocUnit === "ppb" ? "ppb" : ""
-                        ringValue: root.snapshot ? (Air.asFiniteNumber(root.snapshot.tvoc) || 0) : 0
+                        ringValue: root.snapshot ? (Air.asNonNegativeFiniteNumber(root.snapshot.tvoc) || 0) : 0
                         ringMax: root.snapshot && root.snapshot.tvocUnit === "index" ? 500 : 660
                         ringLabel: root.metricValue("tvoc")
                     }
@@ -576,7 +698,7 @@ PluginComponent {
                         status: root.snapshot ? Air.noxStatusColor(root.snapshot.nox, root.snapshot.noxUnit) : "gray"
                         valueText: root.metricValue("nox")
                         unit: root.snapshot && root.snapshot.noxUnit === "ppb" ? "ppb" : ""
-                        ringValue: root.snapshot ? (Air.asFiniteNumber(root.snapshot.nox) || 0) : 0
+                        ringValue: root.snapshot ? (Air.asNonNegativeFiniteNumber(root.snapshot.nox) || 0) : 0
                         ringMax: root.snapshot && root.snapshot.noxUnit === "index" ? 200 : 150
                         ringLabel: root.metricValue("nox")
                     }
@@ -588,7 +710,7 @@ PluginComponent {
                         status: root.snapshot ? Air.humidityStatusColor(root.snapshot.humidity) : "gray"
                         valueText: root.metricValue("humidity")
                         unit: "%"
-                        ringValue: root.snapshot ? (Air.asFiniteNumber(root.snapshot.humidity) || 0) : 0
+                        ringValue: root.snapshot ? (Air.asNonNegativeFiniteNumber(root.snapshot.humidity) || 0) : 0
                         ringMax: 100
                         ringLabel: root.metricValue("humidity")
                     }
