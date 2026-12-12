@@ -132,8 +132,9 @@ doesn't have to sit on your local subnet:
 | A non-standard port (e.g. forwarded) | `192.168.1.201:8080` or `http://my-host:8080` |
 | A remote device behind a TLS reverse proxy | `https://air.example.com` |
 
-Whatever you enter is normalized to `scheme://host[:port]`, and the widget
-polls `<base>/measures/current` with `curl` (8-second timeout). For a truly
+Whatever you enter is normalized to `scheme://host[:port]/measures/current`
+(pasting a full `.../measures/current` URL works too), and the widget polls it
+with `curl` (8-second timeout). For a truly
 remote device, anything that makes that URL reachable works: a VPN
 (WireGuard/Tailscale), an SSH tunnel
 (`ssh -L 8080:192.168.1.201:80 host`, then `serverUrl: 127.0.0.1:8080`), or a
@@ -144,17 +145,18 @@ reverse proxy.
 
 ## 🎨 Status colors
 
-The overall status is the **worst** of all individual metrics — one bad
-pollutant is enough to tint the pill:
+The overall status is the **worst** of all pollutant metrics (AQI, PM2.5, PM10,
+CO₂, TVOC, NOx) — one bad pollutant is enough to tint the pill (humidity is
+shown on its own comfort card without overriding air quality):
 
-| Status | AQI | CO₂ (ppm) | PM2.5 (µg/m³) |
-| --- | --- | --- | --- |
-| 🟢 Good | 0–50 | < 800 | ≤ 9.0 |
-| 🟡 Moderate | 51–100 | < 1000 | ≤ 35.4 |
-| 🟠 Poor | 101–150 | < 1500 | ≤ 55.4 |
-| 🔴 Unhealthy | 151–200 | < 2000 | ≤ 125.4 |
-| 🟣 Very unhealthy | 201–300 | < 3000 | ≤ 225.4 |
-| 🟤 Hazardous | 300+ | 3000+ | 225.4+ |
+| Status | AQI | CO₂ (ppm) | PM2.5 (µg/m³) | PM10 (µg/m³) |
+| --- | --- | --- | --- | --- |
+| 🟢 Good | 0–50 | < 800 | ≤ 9.0 | ≤ 54 |
+| 🟡 Moderate | 51–100 | < 1000 | ≤ 35.4 | ≤ 154 |
+| 🟠 Poor | 101–150 | < 1500 | ≤ 55.4 | ≤ 254 |
+| 🔴 Unhealthy | 151–200 | < 2000 | ≤ 125.4 | ≤ 354 |
+| 🟣 Very unhealthy | 201–300 | < 3000 | ≤ 225.4 | ≤ 424 |
+| 🟤 Hazardous | 300+ | 3000+ | 225.4+ | 424+ |
 
 AQI and PM follow the EPA's 2024 AQI category edges; CO₂ follows the
 AirGradient firmware's LED thresholds. TVOC/NOx *index* values are relative to
