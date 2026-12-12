@@ -15,42 +15,90 @@ var HISTORY_WINDOW_MS = 60 * 60 * 1000;
 // Collapse bursts (manual refreshes) so back-to-back samples don't pile up.
 var HISTORY_MIN_SPACING_MS = 30 * 1000;
 
-// Returns `history` with expired samples removed, or `history` itself when
-// nothing expired (callers can use identity to skip redundant UI updates).
+// Returns `history` with expired/out-of-order/future samples normalized, or
+// `history` itself when nothing changed (callers can use identity to skip
+// redundant UI updates and state writes).
 function pruneHistory(history, now) {
     if (!Array.isArray(history))
         return [];
     var cutoff = now - HISTORY_WINDOW_MS;
-    if (history.length === 0 || history[0].t >= cutoff)
+    if (history.length === 0)
         return history;
-    return history.filter(function (sample) {
-        return sample.t >= cutoff;
+
+    var clean = true;
+    var prevT = -Infinity;
+    for (var i = 0; i < history.length; i++) {
+        var sample = history[i];
+        if (sample.t < cutoff || sample.t > now || sample.t < prevT) {
+            clean = false;
+            break;
+        }
+        prevT = sample.t;
+    }
+    if (clean)
+        return history;
+
+    var kept = history.filter(function (sample) {
+        return sample.t >= cutoff && sample.t <= now;
     });
+    kept.sort(function (a, b) {
+        return a.t - b.t;
+    });
+    return kept;
 }
 
 // Returns a new history array with `aqi` recorded at `now`, keeping only the
 // rolling window and the minimum spacing between samples.
 function appendHistorySample(history, aqi, now) {
     var pruned = pruneHistory(history, now);
+    var n = asNonNegativeFiniteNumber(aqi);
+    if (n === null)
+        return pruned;
     if (pruned === history)
         pruned = history.slice();
     var last = pruned[pruned.length - 1];
     if (!last || now - last.t >= HISTORY_MIN_SPACING_MS)
         pruned.push({
             t: now,
-            aqi: aqi
+            aqi: n
         });
     return pruned;
 }
 
+function compactHistory(sortedSamples) {
+    var compact = [];
+    for (var i = 0; i < sortedSamples.length; i++) {
+        var last = compact[compact.length - 1];
+        if (!last || sortedSamples[i].t - last.t >= HISTORY_MIN_SPACING_MS)
+            compact.push(sortedSamples[i]);
+    }
+    return compact;
+}
+
 // Keeps only well-formed samples from persisted state (which may come from an
-// older version or be corrupted) and drops anything outside the window.
+// older version or be corrupted), drops anything outside the window, and
+// enforces monotonic order and minimum spacing.
 function sanitizeHistory(saved, now) {
     if (!Array.isArray(saved))
         return [];
-    return pruneHistory(saved.filter(function (sample) {
-        return isPlainObject(sample) && asFiniteNumber(sample.t) !== null && asFiniteNumber(sample.aqi) !== null;
-    }), now);
+    var cutoff = now - HISTORY_WINDOW_MS;
+    var valid = [];
+    for (var i = 0; i < saved.length; i++) {
+        var sample = saved[i];
+        if (!isPlainObject(sample))
+            continue;
+        var t = asFiniteNumber(sample.t);
+        var aqi = asNonNegativeFiniteNumber(sample.aqi);
+        if (t !== null && aqi !== null && t >= cutoff && t <= now)
+            valid.push({
+                t: t,
+                aqi: aqi
+            });
+    }
+    valid.sort(function (a, b) {
+        return a.t - b.t;
+    });
+    return compactHistory(valid);
 }
 
 var STATUS_ORDER = {
@@ -70,7 +118,7 @@ function parseAirMeasurements(raw) {
 
     // A `tvoc_ppm` key is parts-per-*million*; the threshold bands below are
     // all parts-per-billion, so scale it before anything else sees the value.
-    var tvocPpm = extractMeasurementValue(payload, ["tvoc_ppm"]);
+    var tvocPpm = extractNonNegativeValue(payload, ["tvoc_ppm"]);
     var tvocTagged = tvocPpm === null ? extractUnitTaggedValue(payload, ["tvoc", "tvoc_ppb", "voc"], ["tvocIndex", "tvoc_index"]) : {
         value: tvocPpm * 1000,
         unit: "ppb"
@@ -78,20 +126,20 @@ function parseAirMeasurements(raw) {
 
     // Prefer the EPA-corrected reading: current firmware exposes it as
     // pm02Compensated, and it is what AirGradient's own LED logic uses.
-    var pm25 = extractMeasurementValue(payload, ["pm02Compensated", "pm25Compensated", "pm02", "pm2_5", "pm25", "pm2.5"]);
+    var pm25 = extractNonNegativeValue(payload, ["pm02Compensated", "pm25Compensated", "pm02", "pm2_5", "pm25", "pm2.5"]);
 
     return {
-        temperature: extractMeasurementValue(payload, ["atmpCompensated", "temperatureCompensated", "temperature_compensated", "atmp", "temperature", "temp", "temp_c", "temperature_c", "temperatureC"]),
-        humidity: extractMeasurementValue(payload, ["rhumCompensated", "humidityCompensated", "humidity_compensated", "rhum", "humidity", "hum", "relative_humidity", "rh", "humidity_pct"]),
-        aqi: firstNonNull(extractMeasurementValue(payload, ["aqi", "air_quality_index"]), pm25 === null ? null : pm25ToUsAqi(pm25)),
-        co2: extractMeasurementValue(payload, ["rco2", "co2", "co2_ppm"]),
+        temperature: extractSignedValue(payload, ["atmpCompensated", "temperatureCompensated", "temperature_compensated", "atmp", "temperature", "temp", "temp_c", "temperature_c", "temperatureC"]),
+        humidity: extractNonNegativeValue(payload, ["rhumCompensated", "humidityCompensated", "humidity_compensated", "rhum", "humidity", "hum", "relative_humidity", "rh", "humidity_pct"]),
+        aqi: firstNonNull(extractNonNegativeValue(payload, ["aqi", "air_quality_index"]), pm25 === null ? null : pm25ToUsAqi(pm25)),
+        co2: extractNonNegativeValue(payload, ["rco2", "co2", "co2_ppm"]),
         nox: noxTagged.value,
         noxUnit: noxTagged.unit,
         tvoc: tvocTagged.value,
         tvocUnit: tvocTagged.unit,
-        pm1: extractMeasurementValue(payload, ["pm1", "pm1.0", "pm01", "pm_1_0"]),
+        pm1: extractNonNegativeValue(payload, ["pm1", "pm1.0", "pm01", "pm_1_0"]),
         pm25: pm25,
-        pm10: extractMeasurementValue(payload, ["pm10", "pm10_0"])
+        pm10: extractNonNegativeValue(payload, ["pm10", "pm10_0"])
     };
 }
 
@@ -99,7 +147,7 @@ function parseAirMeasurements(raw) {
 // (AgStateMachine.cpp): green to 800 ppm, yellow to 1000, orange to 1500,
 // red to 2000, purple to 3000, worst beyond.
 function co2StatusColor(value) {
-    var n = asFiniteNumber(value);
+    var n = asNonNegativeFiniteNumber(value);
     if (n === null)
         return "gray";
     if (n < 800)
@@ -118,7 +166,7 @@ function co2StatusColor(value) {
 // 2024 EPA PM2.5 AQI category edges (µg/m³): Good to 9.0, Moderate to 35.4,
 // Sensitive Groups to 55.4, Unhealthy to 125.4, Very Unhealthy to 225.4.
 function pm25StatusColor(value) {
-    var n = asFiniteNumber(value);
+    var n = asNonNegativeFiniteNumber(value);
     if (n === null)
         return "gray";
     if (n <= 9.0)
@@ -137,7 +185,7 @@ function pm25StatusColor(value) {
 // EPA PM10 AQI category edges (24h µg/m³): Good to 54, Moderate to 154,
 // Sensitive Groups to 254, Unhealthy to 354, Very Unhealthy to 424.
 function pm10StatusColor(value) {
-    var n = asFiniteNumber(value);
+    var n = asNonNegativeFiniteNumber(value);
     if (n === null)
         return "gray";
     if (n <= 54)
@@ -157,7 +205,7 @@ function pm10StatusColor(value) {
 // unitless 0-500 "index" relative to a rolling baseline; the two scales need
 // different cutoffs.
 function tvocStatusColor(value, unit) {
-    var n = asFiniteNumber(value);
+    var n = asNonNegativeFiniteNumber(value);
     if (n === null)
         return "gray";
 
@@ -184,7 +232,7 @@ function tvocStatusColor(value, unit) {
 }
 
 function noxStatusColor(value, unit) {
-    var n = asFiniteNumber(value);
+    var n = asNonNegativeFiniteNumber(value);
     if (n === null)
         return "gray";
 
@@ -208,7 +256,7 @@ function noxStatusColor(value, unit) {
 }
 
 function humidityStatusColor(value) {
-    var n = asFiniteNumber(value);
+    var n = asNonNegativeFiniteNumber(value);
     if (n === null)
         return "gray";
     if (n >= 30 && n <= 60)
@@ -219,7 +267,7 @@ function humidityStatusColor(value) {
 }
 
 function aqiStatusColor(value) {
-    var n = asFiniteNumber(value);
+    var n = asNonNegativeFiniteNumber(value);
     if (n === null)
         return "gray";
     if (n <= 50)
@@ -239,7 +287,14 @@ function overallStatus(snapshot) {
     if (!snapshot || typeof snapshot !== "object")
         return "gray";
 
-    var colors = [metricStatus(snapshot.aqi, aqiStatusColor), metricStatus(snapshot.pm25, pm25StatusColor), metricStatus(snapshot.co2, co2StatusColor), metricStatus(snapshot.tvoc, tvocStatusColor, snapshot.tvocUnit), metricStatus(snapshot.nox, noxStatusColor, snapshot.noxUnit)].filter(function (c) {
+    var colors = [
+        metricStatus(snapshot.aqi, aqiStatusColor),
+        metricStatus(snapshot.pm25, pm25StatusColor),
+        metricStatus(snapshot.pm10, pm10StatusColor),
+        metricStatus(snapshot.co2, co2StatusColor),
+        metricStatus(snapshot.tvoc, tvocStatusColor, snapshot.tvocUnit),
+        metricStatus(snapshot.nox, noxStatusColor, snapshot.noxUnit)
+    ].filter(function (c) {
         return c !== null;
     });
 
@@ -293,9 +348,8 @@ function formatMetricValue(value) {
     var n = asFiniteNumber(value);
     if (n === null)
         return "--";
-    if (Math.abs(n) >= 100 || Math.abs(fraction(n)) < 0.05)
-        return n.toFixed(0);
-    return n.toFixed(1);
+    var formatted = (Math.abs(n) >= 100 || Math.abs(fraction(n)) < 0.05) ? n.toFixed(0) : n.toFixed(1);
+    return formatted === "-0" || formatted === "-0.0" ? formatted.slice(1) : formatted;
 }
 
 function normalizePayload(raw) {
@@ -310,9 +364,17 @@ function firstNonNull(a, b) {
     return a !== null && a !== undefined ? a : b;
 }
 
-function extractMeasurementValue(raw, candidates) {
+function extractSignedValue(raw, candidates) {
+    return extractWithParser(raw, candidates, asFiniteNumber);
+}
+
+function extractNonNegativeValue(raw, candidates) {
+    return extractWithParser(raw, candidates, asNonNegativeFiniteNumber);
+}
+
+function extractWithParser(raw, candidates, parser) {
     for (var i = 0; i < candidates.length; i++) {
-        var found = findNestedKey(raw, candidates[i]);
+        var found = findNestedKey(raw, candidates[i], parser);
         if (found !== null)
             return found;
     }
@@ -320,14 +382,14 @@ function extractMeasurementValue(raw, candidates) {
 }
 
 function extractUnitTaggedValue(raw, primaryCandidates, indexCandidates) {
-    var primary = extractMeasurementValue(raw, primaryCandidates);
+    var primary = extractNonNegativeValue(raw, primaryCandidates);
     if (primary !== null)
         return {
             value: primary,
             unit: "ppb"
         };
 
-    var index = extractMeasurementValue(raw, indexCandidates);
+    var index = extractNonNegativeValue(raw, indexCandidates);
     if (index !== null)
         return {
             value: index,
@@ -340,16 +402,16 @@ function extractUnitTaggedValue(raw, primaryCandidates, indexCandidates) {
     };
 }
 
-function directKeyValue(raw, key) {
+function directKeyValue(raw, key, parser) {
     if (!isPlainObject(raw) || !Object.prototype.hasOwnProperty.call(raw, key))
         return null;
-    return asFiniteNumber(raw[key]);
+    return parser(raw[key]);
 }
 
-function findNestedKey(raw, key) {
+function findNestedKey(raw, key, parser) {
     if (Array.isArray(raw)) {
         for (var i = 0; i < raw.length; i++) {
-            var foundInItem = findNestedKey(raw[i], key);
+            var foundInItem = findNestedKey(raw[i], key, parser);
             if (foundInItem !== null)
                 return foundInItem;
         }
@@ -359,17 +421,28 @@ function findNestedKey(raw, key) {
     if (!isPlainObject(raw))
         return null;
 
-    var direct = directKeyValue(raw, key);
+    var direct = directKeyValue(raw, key, parser);
     if (direct !== null)
         return direct;
 
-    var lowerDirect = directKeyValue(raw, key.toLowerCase());
-    if (lowerDirect !== null)
-        return lowerDirect;
+    var lowerKey = key.toLowerCase();
+    if (lowerKey !== key) {
+        var lowerDirect = directKeyValue(raw, lowerKey, parser);
+        if (lowerDirect !== null)
+            return lowerDirect;
+    }
 
-    var values = Object.keys(raw);
-    for (var j = 0; j < values.length; j++) {
-        var found = findNestedKey(raw[values[j]], key);
+    var keys = Object.keys(raw);
+    for (var k = 0; k < keys.length; k++) {
+        if (keys[k].toLowerCase() === lowerKey) {
+            var matched = parser(raw[keys[k]]);
+            if (matched !== null)
+                return matched;
+        }
+    }
+
+    for (var j = 0; j < keys.length; j++) {
+        var found = findNestedKey(raw[keys[j]], key, parser);
         if (found !== null)
             return found;
     }
@@ -393,40 +466,60 @@ function asFiniteNumber(value) {
     return isFinite(n) ? n : null;
 }
 
+// AirGradient firmware emits negative sentinels (e.g. -1) when a sensor is
+// absent or warming up; reject them so missing sensors never grade as clean air.
+function asNonNegativeFiniteNumber(value) {
+    var n = asFiniteNumber(value);
+    return n !== null && n >= 0 ? n : null;
+}
+
 // EPA PM2.5-to-AQI breakpoints, as revised May 2024 (89 FR 16202): the "Good"
 // ceiling dropped from 12.0 to 9.0 µg/m³ and the upper bands were retightened.
 // Ranges are kept contiguous (EPA's tables leave 0.1 µg/m³ gaps that only
 // matter after truncation) so every non-negative value matches exactly one band.
 function pm25ToUsAqi(pm25) {
-    if (pm25 < 0)
-        return 0;
+    var n = asNonNegativeFiniteNumber(pm25);
+    if (n === null)
+        return null;
 
     var breakpoints = [[0, 9.0, 0, 50], [9.0, 35.4, 51, 100], [35.4, 55.4, 101, 150], [55.4, 125.4, 151, 200], [125.4, 225.4, 201, 300], [225.4, 325.4, 301, 500]];
 
     for (var i = 0; i < breakpoints.length; i++) {
         var cLow = breakpoints[i][0], cHigh = breakpoints[i][1], iLow = breakpoints[i][2], iHigh = breakpoints[i][3];
-        if (pm25 <= cHigh)
-            return ((iHigh - iLow) / (cHigh - cLow)) * (pm25 - cLow) + iLow;
+        if (n <= cHigh)
+            return ((iHigh - iLow) / (cHigh - cLow)) * (n - cLow) + iLow;
     }
 
     return 500;
 }
 
 function metricStatus(value, classifier, unit) {
-    return asFiniteNumber(value) === null ? null : classifier(value, unit);
+    return asNonNegativeFiniteNumber(value) === null ? null : classifier(value, unit);
 }
 
 function fraction(value) {
     return value - Math.trunc(value);
 }
 
-// Normalizes a user-entered address into a `scheme://host` base URL and
-// returns the local-server measurements endpoint.
+// Normalizes a user-entered address into a `scheme://host[:port]` endpoint for
+// `/measures/current`. Avoids duplicating the path if the user pasted it in.
 function endpointForServerUrl(serverUrl) {
     var trimmed = (serverUrl || "").trim();
     if (trimmed.length === 0)
         return "";
     if (!/^https?:\/\//i.test(trimmed))
         trimmed = "http://" + trimmed;
-    return trimmed.replace(/\/+$/, "") + "/measures/current";
+    trimmed = trimmed.replace(/\/+$/, "");
+    if (!/^https?:\/\/[^\s/]+(\/[^\s]*)?$/i.test(trimmed))
+        return "";
+    if (/\/measures\/current$/.test(trimmed))
+        return trimmed;
+    return trimmed + "/measures/current";
+}
+
+function displayHostForServerUrl(serverUrl) {
+    var trimmed = (serverUrl || "").trim();
+    if (trimmed.length === 0)
+        return "";
+    return trimmed.replace(/^https?:\/\//i, "").replace(/\/+$/, "").replace(/\/measures\/current$/, "");
 }
